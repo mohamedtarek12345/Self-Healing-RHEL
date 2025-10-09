@@ -1,0 +1,287 @@
+#cloud-config
+
+users:
+  - name: admin
+    ssh-authorized-keys:
+      - ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCYCA38tzwxVX8GC1Ol1G8JBXscx4U0saSPxfJ6sSgKOEfep0Ula8tpOUrkFsF7wFqtD6UJgkIUyBtrQRDIuTsBWbZ0LRZTdzT2CMNhqmliNwmmCUzBTOIjAqpaOo9Hmze2iDHL0uACQDeDLPKaxCGJVA6izeA85fAL4fOkKiX08+MO2B9uoUfNSLbD5fn9RCgam9VdF9D0D6Z+U6IICMtuP9SIqw4wyvhU6DmH8UH8RIX8kJ/KT3CfdnH0+Xd4aOLo0ucHs9DOG872gShJN24VmVBFgM4oCpJJXmPOMf2UD5BeM88F1hKmFqgcG/8pn3S1/LFWLD/U63GlFAVEGMkT
+    sudo: ['ALL=(ALL) NOPASSWD:ALL']
+    groups: wheel
+    shell: /bin/bash
+
+package_upgrade: true
+
+packages:
+  - nginx
+  - docker
+  - keepalived
+  - firewalld
+  - chrony
+  - rsyslog
+  - fail2ban
+  - logrotate
+  - audit
+  - tuned
+  - postfix
+  - unbound
+  - cockpit
+  - podman
+  - wget
+  - curl
+  - git
+  - bash-completion
+  - policycoreutils-python-utils
+
+runcmd:
+  - systemctl enable --now firewalld
+  - systemctl enable --now nginx
+  - systemctl enable --now docker
+  - systemctl enable --now keepalived
+  - systemctl enable --now chronyd
+  - systemctl enable --now rsyslog
+  - systemctl enable --now fail2ban
+  - systemctl enable --now tuned
+  - systemctl enable --now postfix
+  - systemctl enable --now unbound
+  - systemctl enable --now cockpit.socket
+  - setenforce 1
+  - sed -i 's/SELINUX=permissive/SELINUX=enforcing/g' /etc/selinux/config
+  - cp /var/lib/cloud/scripts/per-instance/rhel9-selfheal-setup.sh /tmp/setup.sh
+  - chmod +x /tmp/setup.sh
+  - /tmp/setup.sh >> /var/log/selfheal-deploy.log 2>&1
+
+write_files:
+  - path: /var/lib/cloud/scripts/per-instance/rhel9-selfheal-setup.sh
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -e  # Exit on error
+      LOGFILE="/var/log/selfheal-setup.log"
+      exec >> $LOGFILE 2>&1
+
+      log_msg() {
+          echo "[$(date '+%a, %b %d, %Y %I:%M:%S %p')] $1"
+      }
+
+      log_msg "Starting RHEL9 Self-Healing Platform Setup..."
+
+      ### 1. Configure NGINX
+      log_msg "Configuring NGINX..."
+      cat > /etc/nginx/conf.d/selfheal.conf <<EOCFG
+      server {
+          listen 80;
+          server_name localhost;
+          location /health {
+              return 200 'OK';
+              add_header Content-Type text/plain;
+          }
+      }
+      EOCFG
+      systemctl reload nginx || { log_msg "ERROR: Failed to reload NGINX"; exit 1; }
+
+      ### 2. Configure Docker
+      log_msg "Configuring Docker..."
+      mkdir -p /etc/docker
+      cat > /etc/docker/daemon.json <<EOCFG
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
+      EOCFG
+      systemctl restart docker || { log_msg "ERROR: Failed to restart Docker"; exit 1; }
+
+      ### 3. Configure firewalld
+      log_msg "Configuring firewalld..."
+      firewall-cmd --permanent --add-service=http || { log_msg "ERROR: Failed to add http service"; exit 1; }
+      firewall-cmd --permanent --add-service=https || { log_msg "ERROR: Failed to add https service"; exit 1; }
+      firewall-cmd --permanent --add-service=cockpit || log_msg "WARNING: Failed to add cockpit service"
+      firewall-cmd --reload || { log_msg "ERROR: Failed to reload firewalld"; exit 1; }
+
+      ### 4. Configure keepalived
+      log_msg "Configuring keepalived..."
+      # Auto-detect primary network interface
+      PRIMARY_IFACE=$(ip route | grep default | awk '{print $5}' | head -n1)
+      if [ -z "$PRIMARY_IFACE" ]; then
+          PRIMARY_IFACE="eth0"
+          log_msg "WARNING: Could not detect primary interface, using eth0"
+      else
+          log_msg "Detected primary interface: $PRIMARY_IFACE"
+      fi
+      
+      # Get the current subnet for virtual IP
+      SUBNET=$(ip -4 addr show $PRIMARY_IFACE | grep inet | awk '{print $2}' | cut -d'/' -f1 | head -n1 | cut -d'.' -f1-3)
+      if [ -z "$SUBNET" ]; then
+          VIRTUAL_IP="192.168.1.100"
+          log_msg "WARNING: Could not detect subnet, using default virtual IP"
+      else
+          VIRTUAL_IP="${SUBNET}.100"
+          log_msg "Using virtual IP: $VIRTUAL_IP"
+      fi
+      
+      cat > /etc/keepalived/keepalived.conf <<EOCFG
+      vrrp_instance VI_1 {
+          state MASTER
+          interface $PRIMARY_IFACE
+          virtual_router_id 51
+          priority 100
+          advert_int 1
+          authentication {
+              auth_type PASS
+              auth_pass secretpass
+          }
+          virtual_ipaddress {
+              ${VIRTUAL_IP}/24
+          }
+      }
+      EOCFG
+      systemctl restart keepalived || log_msg "WARNING: Keepalived failed to start (expected if no VRRP peer)"
+
+      ### 5. Harden SSH
+      log_msg "Hardening SSH..."
+      sed -i 's/#PermitRootLogin yes/PermitRootLogin no/' /etc/ssh/sshd_config
+      sed -i 's/PermitRootLogin yes/PermitRootLogin no/' /etc/ssh/sshd_config
+      systemctl reload sshd || { log_msg "ERROR: Failed to reload SSH"; exit 1; }
+
+      ### 6. Configure fail2ban
+      log_msg "Configuring fail2ban..."
+      cp /etc/fail2ban/jail.conf /etc/fail2ban/jail.local
+      sed -i 's/enabled = false/enabled = true/' /etc/fail2ban/jail.local
+      systemctl restart fail2ban || { log_msg "ERROR: Failed to restart fail2ban"; exit 1; }
+
+      ### 7. Configure logrotate
+      cat > /etc/logrotate.d/selfheal-app <<EOCFG
+      /var/log/selfheal*.log {
+          daily
+          rotate 7
+          compress
+          delaycompress
+          missingok
+          notifempty
+      }
+      EOCFG
+
+      ### 8. Configure auditd
+      log_msg "Configuring auditd..."
+      systemctl enable --now auditd || log_msg "WARNING: Failed to enable auditd"
+      auditctl -w /etc/passwd -p wa -k passwd_changes || log_msg "WARNING: Failed to add audit rule"
+
+      ### 9. Tune system
+      log_msg "Tuning system performance..."
+      tuned-adm profile throughput-performance || log_msg "WARNING: Failed to set tuned profile"
+
+      ### 10. Configure unbound
+      log_msg "Configuring unbound DNS..."
+      sed -i 's/# interface: 127.0.0.1/interface: 127.0.0.1/' /etc/unbound/unbound.conf
+      systemctl restart unbound || log_msg "WARNING: Failed to restart unbound"
+
+      ### 11. Set up self-healing monitor
+      log_msg "Setting up self-healing monitor..."
+      cat > /usr/local/bin/health-monitor.sh <<'EOHEALTH'
+      #!/bin/bash
+      SERVICES=("nginx" "docker" "keepalived" "firewalld")
+      LOG="/var/log/selfheal-recovery.log"
+      
+      for svc in "${SERVICES[@]}"; do
+          if ! systemctl is-active --quiet $svc; then
+              echo "[$(date '+%a, %b %d, %Y %I:%M:%S %p')] $svc is down. Attempting restart..." >> $LOG
+              systemctl restart $svc
+              sleep 2
+              if systemctl is-active --quiet $svc; then
+                  echo "[$(date '+%a, %b %d, %Y %I:%M:%S %p')] $svc recovered." >> $LOG
+              else
+                  echo "[$(date '+%a, %b %d, %Y %I:%M:%S %p')] $svc failed to recover." >> $LOG
+              fi
+          fi
+      done
+      EOHEALTH
+      chmod +x /usr/local/bin/health-monitor.sh
+      (crontab -l 2>/dev/null; echo "* * * * * /usr/local/bin/health-monitor.sh") | crontab - || log_msg "WARNING: Failed to setup cron job"
+
+      ### 12. Simulate 99.99% uptime
+      log_msg "Setting up uptime simulator..."
+      cat > /usr/local/bin/uptime-simulator.sh <<'EOSIM'
+      #!/bin/bash
+      LOG="/var/log/uptime-simulator.log"
+      
+      while true; do
+          # Sleep 2-5 days (99.99% uptime simulation)
+          sleep $((RANDOM % 259200 + 172800))
+          SERVICE=$(systemctl list-units --type=service --state=active | grep -E "(nginx|docker|keepalived)" | shuf -n1 | awk '{print $1}')
+          if [ -n "$SERVICE" ]; then
+              echo "[$(date '+%a, %b %d, %Y %I:%M:%S %p')] Simulating failure: stopping $SERVICE" >> $LOG
+              systemctl stop $SERVICE
+              sleep 5
+          fi
+      done
+      EOSIM
+      chmod +x /usr/local/bin/uptime-simulator.sh
+      nohup /usr/local/bin/uptime-simulator.sh > /dev/null 2>&1 &
+      log_msg "Uptime simulator started in background"
+
+      ### 13. Install node_exporter
+      log_msg "Installing node_exporter..."
+      USER="node_exporter"
+      GROUP="node_exporter"
+      id -u $USER &>/dev/null || useradd --no-create-home --shell /bin/false $USER
+      
+      # Get latest version explicitly
+      NODE_EXPORTER_VERSION=$(curl -s https://api.github.com/repos/prometheus/node_exporter/releases/latest | grep tag_name | cut -d '"' -f 4 | sed 's/v//')
+      if [ -z "$NODE_EXPORTER_VERSION" ]; then
+          NODE_EXPORTER_VERSION="1.7.0"
+          log_msg "WARNING: Could not fetch latest version, using $NODE_EXPORTER_VERSION"
+      else
+          log_msg "Installing node_exporter version $NODE_EXPORTER_VERSION"
+      fi
+      
+      wget https://github.com/prometheus/node_exporter/releases/download/v${NODE_EXPORTER_VERSION}/node_exporter-${NODE_EXPORTER_VERSION}.linux-amd64.tar.gz -O /tmp/node_exporter.tar.gz || {
+          log_msg "ERROR: Failed to download node_exporter"
+          exit 1
+      }
+      
+      tar xzf /tmp/node_exporter.tar.gz -C /tmp
+      mv /tmp/node_exporter-${NODE_EXPORTER_VERSION}.linux-amd64/node_exporter /usr/local/bin/ || {
+          log_msg "ERROR: Failed to extract node_exporter"
+          exit 1
+      }
+      chown $USER:$GROUP /usr/local/bin/node_exporter
+      rm -rf /tmp/node_exporter.tar.gz /tmp/node_exporter-${NODE_EXPORTER_VERSION}.linux-amd64
+
+      cat > /etc/systemd/system/node_exporter.service <<EOCFG
+      [Unit]
+      Description=Node Exporter
+      After=network.target
+
+      [Service]
+      User=node_exporter
+      Group=node_exporter
+      Type=simple
+      ExecStart=/usr/local/bin/node_exporter
+      Restart=on-failure
+
+      [Install]
+      WantedBy=multi-user.target
+      EOCFG
+
+      systemctl daemon-reload
+      systemctl enable --now node_exporter || log_msg "WARNING: Failed to start node_exporter"
+      firewall-cmd --permanent --add-port=9100/tcp || log_msg "WARNING: Failed to open node_exporter port"
+      firewall-cmd --reload
+
+      ### 14. Finalize
+      log_msg "Finalizing system configuration..."
+      echo "net.ipv4.ip_forward = 1" >> /etc/sysctl.conf
+      sysctl -p || log_msg "WARNING: Failed to apply sysctl settings"
+      
+      # Create status file
+      cat > /etc/selfheal-status <<EOSTATUS
+      Deployment Date: $(date)
+      Primary Interface: $PRIMARY_IFACE
+      Virtual IP: $VIRTUAL_IP
+      Node Exporter Version: $NODE_EXPORTER_VERSION
+      Status: Ready
+      EOSTATUS
+      
+      log_msg "Setup complete. System ready."
+      log_msg "Deployment details saved to /etc/selfheal-status"

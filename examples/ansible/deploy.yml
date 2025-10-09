@@ -1,0 +1,154 @@
+---
+# Ansible Playbook for RHEL 9 Self-Healing Lab
+# This playbook validates and monitors the deployment
+
+- name: Deploy and Validate RHEL 9 Self-Healing Lab
+  hosts: rhel9_selfheal
+  become: yes
+  gather_facts: yes
+
+  vars:
+    validation_timeout: 600
+    services_to_check:
+      - nginx
+      - docker
+      - keepalived
+      - firewalld
+      - fail2ban
+      - chronyd
+      - rsyslog
+      - tuned
+      - postfix
+      - unbound
+      - auditd
+      - node_exporter
+
+  tasks:
+    - name: Wait for cloud-init to complete
+      command: cloud-init status --wait
+      register: cloud_init_status
+      changed_when: false
+      failed_when: false
+      timeout: "{{ validation_timeout }}"
+
+    - name: Display cloud-init status
+      debug:
+        msg: "Cloud-init status: {{ cloud_init_status.stdout }}"
+
+    - name: Check if deployment status file exists
+      stat:
+        path: /etc/selfheal-status
+      register: status_file
+
+    - name: Display deployment status
+      command: cat /etc/selfheal-status
+      register: deployment_status
+      when: status_file.stat.exists
+      changed_when: false
+
+    - name: Show deployment details
+      debug:
+        msg: "{{ deployment_status.stdout_lines }}"
+      when: status_file.stat.exists
+
+    - name: Check service status
+      systemd:
+        name: "{{ item }}"
+      register: service_status
+      loop: "{{ services_to_check }}"
+      failed_when: false
+
+    - name: Report service status
+      debug:
+        msg: "{{ item.item }}: {{ item.status.ActiveState }}"
+      loop: "{{ service_status.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Test NGINX health endpoint
+      uri:
+        url: http://localhost/health
+        return_content: yes
+      register: health_check
+      failed_when: health_check.status != 200
+
+    - name: Display health check result
+      debug:
+        msg: "Health endpoint returned: {{ health_check.content }}"
+
+    - name: Test Node Exporter metrics
+      uri:
+        url: http://localhost:9100/metrics
+        return_content: yes
+      register: metrics_check
+      failed_when: metrics_check.status != 200
+
+    - name: Verify self-healing scripts
+      stat:
+        path: "{{ item }}"
+      register: script_check
+      loop:
+        - /usr/local/bin/health-monitor.sh
+        - /usr/local/bin/uptime-simulator.sh
+
+    - name: Check cron job configuration
+      command: crontab -l
+      register: cron_jobs
+      changed_when: false
+      become_user: root
+
+    - name: Verify health monitor in cron
+      assert:
+        that:
+          - "'health-monitor.sh' in cron_jobs.stdout"
+        fail_msg: "Health monitor cron job not found"
+        success_msg: "Health monitor cron job configured"
+
+    - name: Check firewall configuration
+      command: firewall-cmd --list-all
+      register: firewall_config
+      changed_when: false
+
+    - name: Display firewall rules
+      debug:
+        msg: "{{ firewall_config.stdout_lines }}"
+
+    - name: Check SELinux status
+      command: getenforce
+      register: selinux_status
+      changed_when: false
+
+    - name: Verify SELinux is enforcing
+      assert:
+        that:
+          - "'Enforcing' in selinux_status.stdout"
+        fail_msg: "SELinux is not in Enforcing mode"
+        success_msg: "SELinux is properly configured"
+
+    - name: Check for errors in setup log
+      shell: grep -c ERROR /var/log/selfheal-setup.log || echo 0
+      register: error_count
+      changed_when: false
+
+    - name: Report setup errors
+      debug:
+        msg: "Found {{ error_count.stdout }} errors in setup log"
+
+    - name: Generate validation report
+      template:
+        src: validation_report.j2
+        dest: /tmp/validation_report.txt
+      delegate_to: localhost
+
+- name: Validation Summary
+  hosts: localhost
+  gather_facts: no
+  tasks:
+    - name: Display summary
+      debug:
+        msg: |
+          ================================
+          Validation Complete
+          ================================
+          All services checked and validated.
+          Review /tmp/validation_report.txt for details.

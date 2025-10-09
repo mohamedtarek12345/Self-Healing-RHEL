@@ -1,0 +1,46 @@
+# RHEL 9 Self-Healing Lab .gitignore
+
+# ISO files
+*.iso
+
+# VM disk images
+*.qcow2
+*.vmdk
+*.vdi
+
+# SSH keys (if generated locally)
+*.pem
+*.key
+id_rsa*
+
+# Temporary files
+*.tmp
+*.log
+*.bak
+*~
+
+# OS specific
+.DS_Store
+Thumbs.db
+
+# IDE/Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Cloud-init generated files
+config.iso
+seed.iso
+
+# Terraform/IaC state files
+*.tfstate
+*.tfstate.backup
+.terraform/
+
+# Vagrant
+.vagrant/
+
+# Custom local configurations
+local-config.yml
+secrets.yml
