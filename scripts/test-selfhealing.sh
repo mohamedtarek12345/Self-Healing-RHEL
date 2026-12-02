@@ -1,112 +1,73 @@
-#!/bin/bash
-# RHEL 9 Self-Healing Lab - Self-Healing Test Script
-# This script tests the self-healing mechanism by stopping services
+#!/usr/bin/env bash
+# Explicit, disruptive self-healing test. Run only on a disposable lab host.
+set -Eeuo pipefail
 
-set -e
-
-# Color codes
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m'
-
-# Configuration
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 TARGET="${1:-localhost}"
 TEST_SERVICE="${2:-nginx}"
-WAIT_TIME=70  # Wait for cron to run (runs every minute)
+SSH_USER="${SSH_USER:-ec2-user}"
+WAIT_TIME="${WAIT_TIME:-75}"
 
-print_msg() {
-    echo -e "${BLUE}[$(date '+%H:%M:%S')]${NC} $1"
-}
+# Do not allow arbitrary command fragments or unrelated services.
+if [[ ! "$TEST_SERVICE" =~ ^(nginx|docker|firewalld)$ ]]; then
+  printf '%b\n' "${RED}Unsupported test service: $TEST_SERVICE${NC}" >&2
+  printf '%s\n' "Allowed services: nginx, docker, firewalld" >&2
+  exit 2
+fi
+if [[ ! "$WAIT_TIME" =~ ^[0-9]+$ ]] || (( WAIT_TIME < 1 || WAIT_TIME > 600 )); then
+  printf '%s\n' "WAIT_TIME must be an integer between 1 and 600." >&2
+  exit 2
+fi
 
-print_success() {
-    echo -e "${GREEN}✓${NC} $1"
-}
+print_msg() { printf '%b[%s]%b %s\n' "$BLUE" "$(date '+%H:%M:%S')" "$NC" "$*"; }
+print_success() { printf '%b✓%b %s\n' "$GREEN" "$NC" "$*"; }
+print_fail() { printf '%b✗%b %s\n' "$RED" "$NC" "$*"; }
 
-print_fail() {
-    echo -e "${RED}✗${NC} $1"
-}
-
-print_warn() {
-    echo -e "${YELLOW}⚠${NC} $1"
-}
-
-# SSH helper
 run_cmd() {
-    if [ "$TARGET" = "localhost" ]; then
-        eval "$1"
-    else
-        ssh admin@$TARGET "$1"
-    fi
+  if [[ "$TARGET" == localhost ]]; then
+    "$@"
+  else
+    ssh -o ConnectTimeout=5 "${SSH_USER}@${TARGET}" "$@"
+  fi
 }
 
-echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo -e "${BLUE}Self-Healing Test${NC}"
-echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-echo ""
-print_msg "Target: $TARGET"
-print_msg "Test Service: $TEST_SERVICE"
-echo ""
+printf '%b\n' "${BLUE}Self-Healing Test${NC}"
+print_msg "Target: $TARGET | Service: $TEST_SERVICE"
+print_msg "This test stops the selected service briefly. Continue only on a lab host."
 
-# Check if service is running
-print_msg "Checking initial service status..."
-if run_cmd "systemctl is-active --quiet $TEST_SERVICE"; then
-    print_success "$TEST_SERVICE is running"
-else
-    print_fail "$TEST_SERVICE is not running initially"
-    exit 1
+if ! run_cmd systemctl is-active --quiet "$TEST_SERVICE"; then
+  print_fail "$TEST_SERVICE is not active before the test"
+  exit 1
 fi
+print_success "$TEST_SERVICE is initially active"
 
-# Stop the service
-print_msg "Stopping $TEST_SERVICE to test self-healing..."
-run_cmd "sudo systemctl stop $TEST_SERVICE"
+print_msg "Stopping $TEST_SERVICE"
+run_cmd sudo systemctl stop "$TEST_SERVICE"
 sleep 2
-
-# Verify service is stopped
-if run_cmd "systemctl is-active --quiet $TEST_SERVICE"; then
-    print_fail "$TEST_SERVICE is still running after stop command"
-    exit 1
-else
-    print_success "$TEST_SERVICE stopped successfully"
+if run_cmd systemctl is-active --quiet "$TEST_SERVICE"; then
+  print_fail "$TEST_SERVICE is still active after stop"
+  exit 1
 fi
+print_success "$TEST_SERVICE stopped"
 
-# Wait for health monitor to detect and fix
-print_msg "Waiting ${WAIT_TIME} seconds for health monitor to detect and restart..."
-for i in $(seq $WAIT_TIME -1 1); do
-    echo -ne "\r${YELLOW}⏳${NC} Time remaining: ${i}s "
-    sleep 1
+print_msg "Waiting up to ${WAIT_TIME}s for the systemd timer to recover it"
+recovered=0
+for ((i=1; i<=WAIT_TIME; i++)); do
+  if run_cmd systemctl is-active --quiet "$TEST_SERVICE"; then
+    recovered=1
+    break
+  fi
+  sleep 1
 done
-echo ""
 
-# Check if service recovered
-print_msg "Checking if service recovered..."
-sleep 2
-
-if run_cmd "systemctl is-active --quiet $TEST_SERVICE"; then
-    print_success "$TEST_SERVICE has been automatically restarted!"
-    echo ""
-    print_msg "Checking recovery log..."
-    echo ""
-    run_cmd "sudo tail -5 /var/log/selfheal-recovery.log" | sed 's/^/    /'
-    echo ""
-    print_success "Self-healing test PASSED ✓"
-    exit 0
-else
-    print_fail "$TEST_SERVICE did not recover"
-    echo ""
-    print_msg "Checking recovery log for errors..."
-    echo ""
-    run_cmd "sudo tail -10 /var/log/selfheal-recovery.log" | sed 's/^/    /'
-    echo ""
-    print_msg "Checking cron status..."
-    run_cmd "systemctl status crond --no-pager | head -10" | sed 's/^/    /'
-    echo ""
-    print_fail "Self-healing test FAILED ✗"
-    
-    # Restore service manually
-    print_msg "Restoring service manually..."
-    run_cmd "sudo systemctl start $TEST_SERVICE"
-    
-    exit 1
+if (( recovered == 1 )); then
+  print_success "$TEST_SERVICE recovered automatically"
+  run_cmd sudo tail -n 10 /var/log/selfheal-recovery.log || true
+  exit 0
 fi
+
+print_fail "$TEST_SERVICE did not recover within ${WAIT_TIME}s"
+run_cmd sudo tail -n 20 /var/log/selfheal-recovery.log || true
+print_msg "Attempting manual restoration"
+run_cmd sudo systemctl start "$TEST_SERVICE"
+exit 1
