@@ -243,12 +243,7 @@ write_files:
         [[ -r "$CONFIG_FILE" ]] || return 0
         while IFS='=' read -r key value || [[ -n "${key:-}" ]]; do
           [[ -z "${key:-}" || "$key" == \#* ]] && continue
-          value="${value%
-  - [systemctl, enable, --now, firewalld]
-  - [setenforce, "1"]
-  - [bash, -lc, "sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config"]
-  - [/usr/local/sbin/rhel9-selfheal-setup.sh]
-\r'}"
+          value="${value%$'\r'}"
           case "$key" in
             MONITORED_SERVICES) MONITORED_SERVICES="$value" ;;
             FAILURE_THRESHOLD) FAILURE_THRESHOLD="$value" ;;
@@ -306,9 +301,13 @@ write_files:
             printf '0\n' >"$failures_file"
             log INFO "$service health restored; consecutive failure counter reset"
           fi
-          if [[ -s "$circuit_file" ]] && (( now >= $(<"$circuit_file") )); then
-            rm -f "$circuit_file"
-            log INFO "$service circuit breaker closed after healthy observation"
+          if [[ -s "$circuit_file" ]]; then
+            read -r circuit_until <"$circuit_file"
+            is_uint "$circuit_until" || circuit_until=0
+            if (( now >= circuit_until )); then
+              rm -f "$circuit_file"
+              log INFO "$service circuit breaker closed after healthy observation"
+            fi
           fi
           return 0
         fi
@@ -347,7 +346,10 @@ write_files:
       
         cutoff=$((now - RETRY_WINDOW_SECONDS))
         touch "$attempts_file"
-        attempts="$(awk -v cutoff="$cutoff" '$1 ~ /^[0-9]+$/ && $1 >= cutoff {n++} END {print n+0}' "$attempts_file")"
+        local attempts_tmp="$attempts_file.tmp.$"
+        awk -v cutoff="$cutoff" '$1 ~ /^[0-9]+$/ && $1 >= cutoff {print $1}' "$attempts_file" >"$attempts_tmp"
+        mv -f "$attempts_tmp" "$attempts_file"
+        attempts="$(wc -l <"$attempts_file")"
         if (( attempts >= MAX_RESTARTS )); then
           circuit_until=$((now + CIRCUIT_OPEN_SECONDS))
           printf '%s\n' "$circuit_until" >"$circuit_file"
@@ -376,7 +378,7 @@ write_files:
       
       main() {
         install -d -m 0700 "$STATE_DIR"
-        install -d -m 0750 "$(dirname "$LOG_FILE")"
+        [[ -d "$(dirname "$LOG_FILE")" ]] || fail "Log directory does not exist: $(dirname "$LOG_FILE")"
         touch "$LOG_FILE"
         chmod 0640 "$LOG_FILE"
         exec 9>"$LOCK_FILE"
@@ -392,19 +394,6 @@ write_files:
       }
       
       main "$@"
-  - path: /etc/selfheal/monitor.conf
-    owner: root:root
-    permissions: '0600'
-    content: |
-      # Root-owned data-only configuration for the recovery engine.
-      MONITORED_SERVICES=nginx docker firewalld
-      FAILURE_THRESHOLD=2
-      MAX_RESTARTS=3
-      RETRY_WINDOW_SECONDS=600
-      COOLDOWN_SECONDS=120
-      CIRCUIT_OPEN_SECONDS=600
-      VERIFY_DELAY_SECONDS=5
-      NGINX_HEALTH_URL=http://127.0.0.1/health
 
 runcmd:
   - [systemctl, enable, --now, firewalld]
