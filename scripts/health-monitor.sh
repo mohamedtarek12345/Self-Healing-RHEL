@@ -93,9 +93,13 @@ process_service() {
       printf '0\n' >"$failures_file"
       log INFO "$service health restored; consecutive failure counter reset"
     fi
-    if [[ -s "$circuit_file" ]] && (( now >= $(<"$circuit_file") )); then
-      rm -f "$circuit_file"
-      log INFO "$service circuit breaker closed after healthy observation"
+    if [[ -s "$circuit_file" ]]; then
+      read -r circuit_until <"$circuit_file"
+      is_uint "$circuit_until" || circuit_until=0
+      if (( now >= circuit_until )); then
+        rm -f "$circuit_file"
+        log INFO "$service circuit breaker closed after healthy observation"
+      fi
     fi
     return 0
   fi
@@ -134,7 +138,10 @@ process_service() {
 
   cutoff=$((now - RETRY_WINDOW_SECONDS))
   touch "$attempts_file"
-  attempts="$(awk -v cutoff="$cutoff" '$1 ~ /^[0-9]+$/ && $1 >= cutoff {n++} END {print n+0}' "$attempts_file")"
+  local attempts_tmp="$attempts_file.tmp.$"
+  awk -v cutoff="$cutoff" '$1 ~ /^[0-9]+$/ && $1 >= cutoff {print $1}' "$attempts_file" >"$attempts_tmp"
+  mv -f "$attempts_tmp" "$attempts_file"
+  attempts="$(wc -l <"$attempts_file")"
   if (( attempts >= MAX_RESTARTS )); then
     circuit_until=$((now + CIRCUIT_OPEN_SECONDS))
     printf '%s\n' "$circuit_until" >"$circuit_file"
@@ -163,7 +170,7 @@ process_service() {
 
 main() {
   install -d -m 0700 "$STATE_DIR"
-  install -d -m 0750 "$(dirname "$LOG_FILE")"
+  [[ -d "$(dirname "$LOG_FILE")" ]] || fail "Log directory does not exist: $(dirname "$LOG_FILE")"
   touch "$LOG_FILE"
   chmod 0640 "$LOG_FILE"
   exec 9>"$LOCK_FILE"
