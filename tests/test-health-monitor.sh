@@ -81,9 +81,9 @@ export SELFHEAL_STATE_DIR="$SCENARIO1/state"
 export SELFHEAL_LOG_FILE="$SCENARIO1/recovery.log"
 export SELFHEAL_LOCK_FILE="$SCENARIO1/monitor.lock"
 export MOCK_EPOCH=1700000000
-"$MONITOR"
+bash "$MONITOR"
 [[ ! -s "$FAKE_RESTARTS" ]] || { echo "Restart occurred before failure threshold" >&2; exit 1; }
-"$MONITOR"
+bash "$MONITOR"
 [[ "$(wc -l <"$FAKE_RESTARTS")" -eq 1 ]] || { echo "Expected exactly one restart" >&2; exit 1; }
 assert_contains "$SELFHEAL_LOG_FILE" "nginx recovery verified successfully"
 
@@ -108,10 +108,10 @@ export SELFHEAL_STATE_DIR="$SCENARIO2/state"
 export SELFHEAL_LOG_FILE="$SCENARIO2/recovery.log"
 export SELFHEAL_LOCK_FILE="$SCENARIO2/monitor.lock"
 export MOCK_EPOCH=1700000000
-"$MONITOR"
+bash "$MONITOR"
 export MOCK_EPOCH=1700000031
-"$MONITOR"
-"$MONITOR"
+bash "$MONITOR"
+bash "$MONITOR"
 [[ "$(wc -l <"$FAKE_RESTARTS")" -eq 1 ]] || { echo "Circuit breaker did not stop repeated restart attempts" >&2; exit 1; }
 assert_contains "$SELFHEAL_LOG_FILE" "circuit opened"
 assert_contains "$SELFHEAL_LOG_FILE" "circuit open until"
