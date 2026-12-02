@@ -93,13 +93,9 @@ process_service() {
       printf '0\n' >"$failures_file"
       log INFO "$service health restored; consecutive failure counter reset"
     fi
-    if [[ -s "$circuit_file" ]]; then
-      read -r circuit_until <"$circuit_file"
-      is_uint "$circuit_until" || circuit_until=0
-      if (( now >= circuit_until )); then
-        rm -f "$circuit_file"
-        log INFO "$service circuit breaker closed after healthy observation"
-      fi
+    if [[ -e "$circuit_file" ]]; then
+      rm -f "$circuit_file"
+      log INFO "$service circuit breaker closed after healthy observation"
     fi
     return 0
   fi
@@ -139,7 +135,7 @@ process_service() {
   cutoff=$((now - RETRY_WINDOW_SECONDS))
   touch "$attempts_file"
   local attempts_tmp="$attempts_file.tmp.$"
-  awk -v cutoff="$cutoff" '$1 ~ /^[0-9]+$/ && $1 >= cutoff {print $1}' "$attempts_file" >"$attempts_tmp"
+  awk -v cutoff="$cutoff" '$1 ~ /^[0-9]+$/ && $1 > cutoff {print $1}' "$attempts_file" >"$attempts_tmp"
   mv -f "$attempts_tmp" "$attempts_file"
   attempts="$(wc -l <"$attempts_file")"
   if (( attempts >= MAX_RESTARTS )); then
