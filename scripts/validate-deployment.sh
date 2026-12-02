@@ -3,7 +3,7 @@
 set -uo pipefail
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
-PASSED=0; FAILED=0; WARNINGS=0
+PASSED=0; FAILED=0
 TARGET="${1:-localhost}"
 SSH_USER="${SSH_USER:-ec2-user}"
 
