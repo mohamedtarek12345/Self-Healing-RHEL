@@ -64,7 +64,7 @@ validate_config() {
   (( CIRCUIT_OPEN_SECONDS >= 60 && CIRCUIT_OPEN_SECONDS <= 86400 )) || fail "CIRCUIT_OPEN_SECONDS must be 60..86400"
   (( VERIFY_DELAY_SECONDS <= 60 )) || fail "VERIFY_DELAY_SECONDS must be <=60"
   [[ "$NGINX_HEALTH_URL" =~ ^https?://[A-Za-z0-9._:/-]+$ ]] || fail "NGINX_HEALTH_URL must be a simple HTTP(S) URL"
-  [[ "$MONITORED_SERVICES" =~ ^[a-zA-Z0-9_.@ -]+$ ]] || fail "MONITORED_SERVICES contains invalid characters"
+  [[ "$MONITORED_SERVICES" =~ ^[a-zA-Z0-9_.@-]+([[:space:]]+[a-zA-Z0-9_.@-]+)*$ ]] || fail "MONITORED_SERVICES contains invalid characters"
 }
 
 service_healthy() {
