@@ -2,138 +2,68 @@ name: Validate Configuration
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [main, develop, "feature/**"]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   validate-yaml:
-    name: Validate Cloud-Init YAML
+    name: Validate Cloud-Init
     runs-on: ubuntu-latest
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Set up Python
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
-        
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install pyyaml
-        sudo apt-get update
-        sudo apt-get install -y cloud-init
-        
-    - name: Validate user-data YAML syntax
-      run: |
-        python -c "import yaml; yaml.safe_load(open('configs/user-data'))"
-        echo "✓ user-data YAML syntax is valid"
-        
-    - name: Validate cloud-init schema
-      run: |
-        cloud-init schema --config-file configs/user-data || true
-        
-    - name: Check for common issues
-      run: |
-        echo "Checking for hardcoded values..."
-        if grep -n "eth0" configs/user-data; then
-          echo "⚠️  Warning: Found hardcoded eth0 interface"
-        fi
-        if grep -n "192.168.1.100" configs/user-data; then
-          echo "⚠️  Warning: Found hardcoded IP address"
-        fi
-        echo "✓ Configuration checks complete"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install validators
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyyaml
+          sudo apt-get update
+          sudo apt-get install -y cloud-init
+      - name: Parse YAML
+        run: python -c "import yaml; yaml.safe_load(open('configs/user-data', encoding='utf-8'))"
+      - name: Validate cloud-init schema
+        run: cloud-init schema --config-file configs/user-data
 
-  validate-scripts:
-    name: Validate Shell Scripts
+  validate-shell:
+    name: Validate Shell
     runs-on: ubuntu-latest
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Install ShellCheck
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y shellcheck
-        
-    - name: Run ShellCheck on scripts
-      run: |
-        echo "Checking deployment scripts..."
-        shellcheck scripts/*.sh || true
-        
-    - name: Check script permissions
-      run: |
-        echo "Verifying scripts are marked executable..."
-        for script in scripts/*.sh; do
-          if [ ! -x "$script" ]; then
-            echo "⚠️  $script is not executable"
-          fi
-        done
+      - uses: actions/checkout@v4
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Shell syntax
+        run: |
+          bash -n scripts/*.sh
+          shellcheck scripts/*.sh
 
-  validate-docs:
-    name: Validate Documentation
+  validate-terraform:
+    name: Validate Terraform
     runs-on: ubuntu-latest
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Install markdownlint
-      run: |
-        npm install -g markdownlint-cli
-        
-    - name: Lint Markdown files
-      run: |
-        markdownlint '**/*.md' --ignore node_modules || true
-        
-    - name: Check for broken links
-      run: |
-        echo "Checking for broken internal links..."
-        # Simple check - could be enhanced with actual link checker
-        find . -name "*.md" -type f -exec grep -H "\[.*\](.*\.md)" {} \; || true
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - name: Format
+        run: terraform -chdir=examples/terraform fmt -check -recursive
+      - name: Initialize without backend
+        run: terraform -chdir=examples/terraform init -backend=false
+      - name: Validate
+        run: terraform -chdir=examples/terraform validate
 
-  security-scan:
-    name: Security Scan
+  security-baseline:
+    name: Security Baseline Checks
     runs-on: ubuntu-latest
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Check for secrets
-      run: |
-        echo "Scanning for potential secrets..."
-        if grep -r "password.*=" . --exclude-dir=.git --exclude="*.md" | grep -v "NOPASSWD"; then
-          echo "⚠️  Warning: Found potential hardcoded passwords"
-        fi
-        
-    - name: Check SSH keys
-      run: |
-        echo "Verifying SSH key is placeholder..."
-        if grep "AAAAB3NzaC1yc2EAAAADAQABAAABAQCYCA38tz" configs/user-data; then
-          echo "ℹ️  Using example SSH key (should be replaced)"
-        fi
-
-  build-summary:
-    name: Build Summary
-    runs-on: ubuntu-latest
-    needs: [validate-yaml, validate-scripts, validate-docs, security-scan]
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Generate summary
-      run: |
-        echo "## Validation Summary" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "✓ YAML configuration validated" >> $GITHUB_STEP_SUMMARY
-        echo "✓ Shell scripts checked" >> $GITHUB_STEP_SUMMARY
-        echo "✓ Documentation linted" >> $GITHUB_STEP_SUMMARY
-        echo "✓ Security scan completed" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "All validation checks passed!" >> $GITHUB_STEP_SUMMARY
+      - uses: actions/checkout@v4
+      - name: Reject embedded SSH key and unsafe sudo policy
+        run: |
+          ! grep -Eq 'ssh-(rsa|ed25519) ' configs/user-data
+          ! grep -Eq 'NOPASSWD:[[:space:]]*ALL|0\.0\.0\.0/0' examples/terraform/variables.tf
+          ! grep -q 'uptime-simulator' configs/user-data
+          grep -q 'http_tokens[[:space:]]*=.*required' examples/terraform/main.tf
