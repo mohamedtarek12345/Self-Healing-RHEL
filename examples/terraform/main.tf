@@ -1,8 +1,6 @@
-# Terraform configuration for deploying RHEL 9 Self-Healing Lab on AWS
-
+# Terraform configuration for deploying the RHEL 9 Self-Healing Lab on AWS
 terraform {
-  required_version = ">= 1.0"
-  
+  required_version = ">= 1.3.0"
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -15,29 +13,25 @@ provider "aws" {
   region = var.aws_region
 }
 
-# Data source for latest RHEL 9 AMI
 data "aws_ami" "rhel9" {
   most_recent = true
-  owners      = ["309956199498"] # Red Hat's official AWS account
-
+  owners      = ["309956199498"]
   filter {
     name   = "name"
     values = ["RHEL-9.*_HVM-*-x86_64-*"]
   }
-
   filter {
     name   = "virtualization-type"
     values = ["hvm"]
   }
 }
 
-# Security Group
 resource "aws_security_group" "rhel9_selfheal" {
-  name        = "rhel9-selfheal-sg"
+  name        = "rhel9-selfheal-${var.environment}"
   description = "Security group for RHEL 9 Self-Healing Lab"
 
   ingress {
-    description = "SSH"
+    description = "SSH from trusted CIDRs only"
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
@@ -60,20 +54,15 @@ resource "aws_security_group" "rhel9_selfheal" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
-  ingress {
-    description = "Cockpit"
-    from_port   = 9090
-    to_port     = 9090
-    protocol    = "tcp"
-    cidr_blocks = var.allowed_ssh_cidr
-  }
-
-  ingress {
-    description = "Node Exporter"
-    from_port   = 9100
-    to_port     = 9100
-    protocol    = "tcp"
-    cidr_blocks = var.prometheus_cidr
+  dynamic "ingress" {
+    for_each = var.prometheus_cidr
+    content {
+      description = "Node Exporter from trusted monitoring network"
+      from_port   = 9100
+      to_port     = 9100
+      protocol    = "tcp"
+      cidr_blocks = [ingress.value]
+    }
   }
 
   egress {
@@ -84,43 +73,40 @@ resource "aws_security_group" "rhel9_selfheal" {
   }
 
   tags = {
-    Name        = "rhel9-selfheal-sg"
+    Name        = "rhel9-selfheal-${var.environment}"
     Project     = "RHEL9-SelfHealing-Lab"
     Environment = var.environment
   }
 }
 
-# EC2 Instance
 resource "aws_instance" "rhel9_selfheal" {
-  ami           = data.aws_ami.rhel9.id
-  instance_type = var.instance_type
-  key_name      = var.key_name
-
-  vpc_security_group_ids = [aws_security_group.rhel9_selfheal.id]
-
-  user_data = file("${path.module}/../../configs/user-data")
-
+  ami                         = data.aws_ami.rhel9.id
+  instance_type               = var.instance_type
+  key_name                    = var.key_name
+  vpc_security_group_ids      = [aws_security_group.rhel9_selfheal.id]
+  user_data                   = file("${path.module}/../../configs/user-data")
+  user_data_replace_on_change = true
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
   root_block_device {
     volume_size = var.disk_size
     volume_type = "gp3"
+    encrypted   = true
   }
-
   tags = {
     Name        = "rhel9-selfheal-${var.environment}"
     Project     = "RHEL9-SelfHealing-Lab"
     Environment = var.environment
   }
-
-  lifecycle {
-    create_before_destroy = true
-  }
 }
 
-# Elastic IP (optional)
 resource "aws_eip" "rhel9_selfheal" {
   count    = var.use_elastic_ip ? 1 : 0
   instance = aws_instance.rhel9_selfheal.id
-
+  domain   = "vpc"
   tags = {
     Name        = "rhel9-selfheal-eip"
     Project     = "RHEL9-SelfHealing-Lab"
@@ -128,33 +114,31 @@ resource "aws_eip" "rhel9_selfheal" {
   }
 }
 
-# Outputs
+locals {
+  public_ip = var.use_elastic_ip ? aws_eip.rhel9_selfheal[0].public_ip : aws_instance.rhel9_selfheal.public_ip
+}
+
 output "instance_id" {
-  description = "ID of the EC2 instance"
+  description = "EC2 instance ID"
   value       = aws_instance.rhel9_selfheal.id
 }
-
 output "public_ip" {
   description = "Public IP address"
-  value       = var.use_elastic_ip ? aws_eip.rhel9_selfheal[0].public_ip : aws_instance.rhel9_selfheal.public_ip
+  value       = local.public_ip
 }
-
 output "private_ip" {
   description = "Private IP address"
   value       = aws_instance.rhel9_selfheal.private_ip
 }
-
 output "ssh_command" {
-  description = "SSH command to connect"
-  value       = "ssh admin@${var.use_elastic_ip ? aws_eip.rhel9_selfheal[0].public_ip : aws_instance.rhel9_selfheal.public_ip}"
+  description = "SSH command; use the default login user for the selected RHEL AMI"
+  value       = "ssh ec2-user@${local.public_ip}"
 }
-
 output "health_url" {
-  description = "Health check URL"
-  value       = "http://${var.use_elastic_ip ? aws_eip.rhel9_selfheal[0].public_ip : aws_instance.rhel9_selfheal.public_ip}/health"
+  description = "HTTP liveness endpoint"
+  value       = "http://${local.public_ip}/health"
 }
-
 output "metrics_url" {
-  description = "Node Exporter metrics URL"
-  value       = "http://${var.use_elastic_ip ? aws_eip.rhel9_selfheal[0].public_ip : aws_instance.rhel9_selfheal.public_ip}:9100/metrics"
+  description = "Node Exporter is loopback-only by default; configure a private authenticated scrape path before exposing it"
+  value       = "http://127.0.0.1:9100/metrics (instance-local)"
 }
