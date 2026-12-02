@@ -395,6 +395,19 @@ write_files:
       
       main "$@"
 
+  - path: /etc/selfheal/monitor.conf
+    owner: root:root
+    permissions: '0600'
+    content: |
+      # Root-owned data-only configuration for the recovery engine.
+      MONITORED_SERVICES=nginx docker firewalld
+      FAILURE_THRESHOLD=2
+      MAX_RESTARTS=3
+      RETRY_WINDOW_SECONDS=600
+      COOLDOWN_SECONDS=120
+      CIRCUIT_OPEN_SECONDS=600
+      VERIFY_DELAY_SECONDS=5
+      NGINX_HEALTH_URL=http://127.0.0.1/health
 runcmd:
   - [systemctl, enable, --now, firewalld]
   - [setenforce, "1"]
