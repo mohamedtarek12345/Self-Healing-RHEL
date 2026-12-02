@@ -21,7 +21,7 @@ RHEL9_ISO="${RHEL9_ISO:-/path/to/your/rhel9.iso}"
 print_msg() {
     local color=$1
     shift
-    echo -e "${color}$@${NC}"
+    echo -e "${color}$*${NC}"
 }
 
 # Check prerequisites

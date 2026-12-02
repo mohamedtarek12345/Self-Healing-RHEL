@@ -1,185 +1,106 @@
-# 🚀 RHEL 9 Self-Healing Lab — Enterprise-Grade Infrastructure
+# RHEL 9 Self-Healing Lab
 
-## ✅ Features
+A learning lab for provisioning a RHEL 9 host, applying baseline hardening, monitoring selected systemd services, and validating recovery behavior. This repository is **not yet a production-ready HA platform**: real VRRP peer design, application-level readiness checks, retry budgets, alerting, and RHEL 9 integration testing remain separate milestones.
 
-- **15+ Services Auto-Configured**: NGINX, Docker, firewalld, keepalived, fail2ban, unbound, node_exporter, etc.
-- **100% Automated Deployment**: Via cloud-init + embedded Bash script
-- **Self-Healing Architecture**: Cron-based monitor auto-restarts failed services every minute
-- **Production-Ready Monitoring**: Node Exporter (port 9100) for Prometheus integration
-- **Smart Network Detection**: Auto-detects primary network interface and subnet for keepalived
-- **Robust Error Handling**: All operations logged with timestamps and error checking
-- **99.99% Uptime Simulation**: Background failure injector for testing self-healing
+## V2 security and reliability baseline
 
----
+- No embedded SSH public key, password, password hash, or passwordless sudo rule.
+- Uses the cloud image's default login user and provider-injected EC2 key pair.
+- SSH root login and password authentication are disabled after validating sshd configuration.
+- Keepalived is not auto-configured: a VIP, peer topology, VRRP ID, and secret must come from an explicit HA design.
+- Automatic failure injection is removed from normal deployment. Failure tests are explicit operator actions.
+- Self-healing runs from a systemd timer, uses a lock, and manages only NGINX, Docker, and firewalld by default.
+- Node Exporter binds to loopback. Do not expose port 9100 directly to the internet.
+- Terraform requires a restricted SSH CIDR, uses IMDSv2, encrypts the root volume, and leaves remote metrics ingress disabled unless explicitly configured.
 
-## 🔧 What's Fixed
+## Repository layout
 
-✅ Dynamic network interface detection (no hardcoded eth0)  
-✅ Proper node_exporter installation (no wildcard issues)  
-✅ Dynamic timestamps in all logs  
-✅ Comprehensive error handling throughout setup  
-✅ Intelligent deployment script with validation  
-✅ Automatic status file generation (`/etc/selfheal-status`)  
-✅ Removed unconditional reboot for safer deployment
+- `configs/user-data`: cloud-init configuration and setup script
+- `scripts/validate-deployment.sh`: post-deployment validation
+- `scripts/test-selfhealing.sh`: explicit service recovery test
+- `examples/terraform`: AWS example deployment
 
----
+## AWS deployment
 
-## 📁 Contents
+1. Create an EC2 key pair and keep its private key secure.
+2. Set a restricted public IP or trusted VPN CIDR, e.g. `198.51.100.10/32` (replace with your real trusted CIDR).
+3. Set the existing EC2 key pair name.
+4. Review the plan before applying.
 
-- `configs/user-data` → Cloud-init configuration + complete setup script
-- `configs/meta-data` → Instance hostname & ID
-- `scripts/deploy-locally-sample.sh` → Production-ready KVM/libvirt deployment script
+Create `terraform.tfvars` in `examples/terraform`:
 
----
-
-## 🛠️ How to Deploy
-
-### KVM / libvirt (Recommended)
-
-Use the enhanced deployment script:
-
-```bash
-# Set your RHEL9 ISO path
-export RHEL9_ISO=/path/to/rhel-9.x-x86_64-dvd.iso
-
-# Run deployment script
-cd scripts/
-chmod +x deploy-locally-sample.sh
-./deploy-locally-sample.sh
+```hcl
+aws_region       = "us-east-1"
+instance_type    = "t3.medium"
+key_name         = "your-existing-keypair"
+allowed_ssh_cidr = ["198.51.100.10/32"]
+prometheus_cidr  = []
+disk_size        = 20
+environment      = "lab"
+use_elastic_ip   = false
 ```
 
-The script includes:
-
-- ✅ Prerequisites validation
-- ✅ libvirtd service check
-- ✅ File existence verification
-- ✅ VM conflict detection
-- ✅ Colorized output for easy monitoring
-
-### AWS / OpenStack / Azure
-
-Paste contents of `configs/user-data` into the instance User Data field during VM creation.
-
-### VMware / VirtualBox
-
-Generate config-drive ISO:
+Then:
 
 ```bash
-sudo dnf install -y cloud-utils
-cd configs/
-cloud-localds config.iso user-data meta-data
+cd examples/terraform
+terraform init
+terraform fmt -check
+terraform validate
+terraform plan
+# Inspect the plan before proceeding:
+terraform apply
 ```
 
-Then attach `config.iso` to your VM as a CD-ROM.
-
----
-
-## 🔐 SSH Access
-
-Default user: `admin` (sudo-enabled, no password required)
+The RHEL AWS image's default login is commonly `ec2-user`; confirm the selected AMI's documented login user before connecting:
 
 ```bash
-ssh admin@<instance-ip>
+ssh -i /path/to/private-key ec2-user@<instance-ip>
 ```
 
-The SSH public key is pre-configured in `configs/user-data`.
+Do not commit `terraform.tfvars`, private keys, state files, or credentials.
 
----
+## Validation
 
-## 📈 Validation & Monitoring
-
-### After Boot (wait 5-10 minutes for full deployment)
+On the instance:
 
 ```bash
-# Check NGINX health endpoint
-curl http://<instance-ip>/health
-
-# Verify core services
-ssh admin@<instance-ip> 'systemctl is-active nginx docker keepalived firewalld'
-
-# Review deployment logs
-ssh admin@<instance-ip> 'tail -100 /var/log/selfheal-setup.log'
-
-# Check deployment status
-ssh admin@<instance-ip> 'cat /etc/selfheal-status'
+sudo bash scripts/validate-deployment.sh localhost
 ```
 
-### Monitor Self-Healing
+For a remote host (assuming SSH access and the default user):
 
 ```bash
-# Watch recovery log
-ssh admin@<instance-ip> 'tail -f /var/log/selfheal-recovery.log'
-
-# View uptime simulator (failure injection)
-ssh admin@<instance-ip> 'tail -f /var/log/uptime-simulator.log'
+SSH_USER=ec2-user bash scripts/validate-deployment.sh <instance-ip>
 ```
 
-### Prometheus Metrics
-
-Node Exporter is available at: `http://<instance-ip>:9100/metrics`
-
----
-
-## 📊 Deployed Services
-
-| Service | Port | Purpose |
-|---------|------|---------|
-| NGINX | 80, 443 | Web server with /health endpoint |
-| Docker | - | Container runtime |
-| Keepalived | - | VRRP/HA with auto-detected VIP |
-| Firewalld | - | Firewall management |
-| Fail2ban | - | Intrusion prevention |
-| Unbound | 53 | DNS resolver |
-| Cockpit | 9090 | Web-based admin interface |
-| Node Exporter | 9100 | Prometheus metrics |
-| Chrony | 123 | NTP time sync |
-| Postfix | 25 | Mail transfer agent |
-
----
-
-## 🔍 Troubleshooting
-
-### Check deployment status
+Inspect logs:
 
 ```bash
-cat /etc/selfheal-status
+sudo tail -100 /var/log/selfheal-setup.log
+sudo tail -100 /var/log/selfheal-recovery.log
+systemctl list-timers selfheal-monitor.timer
+systemctl status selfheal-monitor.service
 ```
 
-### View all logs
+## Explicit recovery test
+
+The test script intentionally stops a service. Run it only on a disposable lab host and only when a brief interruption is acceptable:
 
 ```bash
-ls -lh /var/log/selfheal*.log
+sudo bash scripts/test-selfhealing.sh localhost nginx
 ```
 
-### Manual service restart
+For remote execution, configure SSH access and the correct login user in your environment. This test is disruptive by design; it is never started automatically by cloud-init.
 
-```bash
-sudo systemctl restart nginx docker keepalived
-```
+## Important limitations
 
-### Verify network configuration
+- The `/health` endpoint currently verifies NGINX HTTP liveness only; it does not prove application readiness or dependency health.
+- Node Exporter listens on `127.0.0.1:9100`. Remote Prometheus scraping requires a deliberately designed private path (for example, private networking plus firewall restrictions and an authenticated proxy).
+- Keepalived is intentionally not enabled until at least two peers, a real unused VIP, interface, VRRP ID, and secret are supplied and validated.
+- The AWS example is not a substitute for a reviewed VPC/subnet/route-table design.
+- Run integration tests on an actual RHEL 9 image before treating this as deployable infrastructure.
 
-```bash
-ip addr show
-cat /etc/keepalived/keepalived.conf
-```
+## License
 
----
-
-## 🏗️ Architecture
-
-- **Base OS**: RHEL 9 (SELinux enforcing)
-- **Init System**: systemd
-- **Package Manager**: dnf
-- **Cloud Init**: Automated provisioning
-- **Self-Healing**: Cron-based (1-minute intervals)
-- **Monitoring**: Node Exporter + custom health checks
-- **Security**: fail2ban, SSH hardening, auditd
-
----
-
-📦 **finished**: 2025-09-18 10:51:42  
-🔧 **Enhanced**: Production-ready with comprehensive fixes  
-📝 **License**: Use freely for learning and production environments
-
----
+See [LICENSE](LICENSE).
